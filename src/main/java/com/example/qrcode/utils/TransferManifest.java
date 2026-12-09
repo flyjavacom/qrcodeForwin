@@ -76,7 +76,7 @@ public final class TransferManifest {
         }
     }
 
-    public boolean matches(byte[] bytes) {
-        return bytes != null && bytes.length == fileSize && sha256.equals(sha256(bytes));
+    public boolean matches(byte[] data) {
+        return data != null && data.length == fileSize && sha256.equals(sha256(data));
     }
 }

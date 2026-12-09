@@ -50,7 +50,9 @@ public class FFmpegUtil {
     // 保存合成图片以及视频文件夹
     private static final String TEMP_SPILT_FILE_DIR = "/temp_split/";
 
-    //创建一个动态大小为200的线程池
+    // 已不再使用：streamRawFrames 采用独立的流式管道，不需要这个线程池。
+    // 保留以防外部依赖，但建议生产环境移除
+    // @deprecated 不再使用
     static ExecutorService executorService = new ThreadPoolExecutor(100,200,60L, TimeUnit.SECONDS,new ArrayBlockingQueue<>(10000));
 
 
@@ -116,7 +118,7 @@ public class FFmpegUtil {
     /**
      * 清理临时文件
      */
-    public static  void  clernFFmpeg() {
+    public static  void  cleanFFmpeg() {
         // ffmpeg.exe 已改为固定目录缓存复用，退出时不再删除，下次启动可直接使用
         tempFFmpeg = null;
     }
@@ -999,14 +1001,14 @@ public class FFmpegUtil {
         String qrcodeFilePath =  "C:\\soft\\二维码文件传输工具\\测试1\\temp_concatenated";
         // 将生成二维码文件夹 里面的图片全成 一个图片4个二维码，然后生成1秒张的视频
         splitImage( qrcodeFilePath );
-        clernFFmpeg();
+        cleanFFmpeg();
     }
 
     public static void main4(String[] args) throws IOException, InterruptedException {
         String qrcodeFilePath =  "C:\\soft\\二维码文件传输工具\\测试\\合并测试\\in\\";
         // 将生成二维码文件夹 里面的图片全成 一个图片4个二维码，然后生成1秒张的视频
         geneteConcatenatedImageAndVideo( qrcodeFilePath );
-        clernFFmpeg();
+        cleanFFmpeg();
     }
 
 
@@ -1021,7 +1023,7 @@ public class FFmpegUtil {
 
         splitImage(  inImagePath, spltImagePath1,spltImagePath2,spltImagePath3, spltImagePath4);
 
-        clernFFmpeg();
+        cleanFFmpeg();
     }
     public static void main2(String[] args) {
         //图片合并
@@ -1031,7 +1033,7 @@ public class FFmpegUtil {
         String imagePath4 ="C:\\soft\\二维码文件传输工具\\测试\\111\\qr_code_3.png";
         String outImagePath = "C:\\soft\\二维码文件传输工具\\测试\\111\\out_qr_code_0111.png";
         concatenatedImage(imagePath1,imagePath2,imagePath3,imagePath4,outImagePath) ;
-        clernFFmpeg();
+        cleanFFmpeg();
     }
 
     public static void main1(String[] args) {

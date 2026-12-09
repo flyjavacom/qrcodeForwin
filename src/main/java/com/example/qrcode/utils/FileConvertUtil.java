@@ -34,11 +34,21 @@ public class FileConvertUtil {
         void onProgress(int completedPages, int totalPages);
     }
 
-    // 识别是CPU密集型操作，线程数按CPU核数分配即可；开100~200个线程反而会因线程切换和内存争用变慢
-    static ExecutorService executorService = new ThreadPoolExecutor(
+    // 识别是CPU密集型操作，线程数按CPU核数分配即可
+    // 使用守护线程池避免阻塞JVM退出，避免shutdown hook的竞态（shutdown vs awaitTermination）
+    static final ExecutorService EXECUTOR_SERVICE = new ThreadPoolExecutor(
             Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors())),
             Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors())),
-            60L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1000));
+            60L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1000),
+            new java.util.concurrent.ThreadFactory() {
+                private final java.util.concurrent.atomic.AtomicInteger counter = new java.util.concurrent.atomic.AtomicInteger();
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "qr-encoder-" + counter.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
 
 
 
@@ -126,7 +136,7 @@ public class FileConvertUtil {
 
             CountDownLatch countDownLatch = new CountDownLatch(batch.size());
             for (String tempQrcodepath : batch) {
-                executorService.execute(()->{
+                EXECUTOR_SERVICE.execute(() -> {
                     try {
                         String segment =map.get(tempQrcodepath);
                         QRCodeUtil.encode(segment,tempQrcodepath);
@@ -224,7 +234,7 @@ public class FileConvertUtil {
 
             CountDownLatch countDownLatch = new CountDownLatch(batch.size());
             for (String filepath : batch) {
-                executorService.execute(()->{
+                EXECUTOR_SERVICE.execute(() -> {
                     try {
                         List<String> decodedPages = QRCodeUtil.decodeAll(filepath);
                         List<Integer> accepted = collector.acceptFrame(decodedPages, filepath);
@@ -558,7 +568,7 @@ public class FileConvertUtil {
         StringBuilder sb = new StringBuilder("数据不完整，已停止生成文件（避免生成内容错位的损坏文件）。\n");
         sb.append("共识别到 ").append(decodedCount).append(" 页，最大页码 ").append(maxPage).append("。");
         if (!missingPages.isEmpty()) {
-            sb.append("\n缺少二维码页：").append(joinPages(missingPages))
+            sb.append("\n缺少二维码页：").append(String.join(", ", joinPagesAsStrings(missingPages)))
               .append("（共 ").append(missingPages.size()).append(" 页）");
             sb.append("\n对应拍摄位置：").append(describeCaptureLocations(missingPages, multiQrFrame));
         }
@@ -624,6 +634,17 @@ public class FileConvertUtil {
             sb.append(" ...");
         }
         return sb.toString();
+    }
+
+    /**
+     * 页码列表转字符串数组（用于 join）
+     */
+    private static String[] joinPagesAsStrings(List<Integer> pages) {
+        java.util.List<String> list = new java.util.ArrayList<>();
+        for (Integer p : pages) {
+            list.add(String.valueOf(p));
+        }
+        return list.toArray(new String[0]);
     }
 
 

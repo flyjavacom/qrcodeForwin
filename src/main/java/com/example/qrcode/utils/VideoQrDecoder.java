@@ -518,6 +518,22 @@ public class VideoQrDecoder {
         return recoveredNow;
     }
 
+    /**
+     * 补采阶段处理单帧解码结果：根据当前模式（单码/四码）分流处理。
+     * 四码模式：将解码出的页码按页组分组，每帧投票累加到 pendingGroups 中，
+     * 窗口完成前不提交，避免早期误读抢先决定页内容。
+     * 单码模式：直接调用 {@link #acceptRescuePages} 接收识别结果。
+     * 切换到四码模式时清空 pageTimes。
+     * @param decoded 单帧解码结果列表
+     * @param collector 页面收集器
+     * @param pageTimes 页码 → 首次/末次出现时间映射
+     * @param targetPages 目标缺页集合
+     * @param foundPages 已找回的页码列表
+     * @param foundTimes 对应的时间点列表
+     * @param pendingFourQrGroups 四码页组投票缓存
+     * @param time 当前帧时间戳（秒）
+     * @param source 帧来源描述
+     */
     private static void collectRescueFrame(List<String> decoded, PageCollector collector,
                                            Map<Integer, double[]> pageTimes,
                                            java.util.Set<Integer> targetPages,
@@ -538,6 +554,13 @@ public class VideoQrDecoder {
         }
     }
 
+    /**
+     * 将解码结果按页组分组并累加投票。
+     * 提取每页页码，计算所属页组（页号/4*4），将页码→内容存入 pendingGroups。
+     * 同一页组内多个页码各自独立投票，窗口完成时统一判定。
+     * @param decoded 单帧解码文本列表
+     * @param pendingGroups 页组→页码→内容→投票次数的嵌套 Map
+     */
     static void accumulateFourQrPages(List<String> decoded,
                                       Map<Integer, Map<Integer, Map<String, Integer>>> pendingGroups) {
         Map<Integer, Map<Integer, String>> framePages = new TreeMap<>();
@@ -560,6 +583,20 @@ public class VideoQrDecoder {
         }
     }
 
+    /**
+     * 将 pendingGroups 中完整的页组统一提交。
+     * 对每个页组检查收到的页码数是否等于期望页数（4 页或受 totalPage 限制），
+     * 每页内容是否合法（Base64 校验），通过则调用 {@link #acceptRescuePages} 整组提交。
+     * 不通过的页组记录投票详情（候选数量、票数、平票）并打印到控制台。
+     * @param pendingGroups 页组投票缓存
+     * @param collector 页面收集器
+     * @param pageTimes 页码时间映射
+     * @param targetPages 目标缺页集合
+     * @param foundPages 已找回页码列表
+     * @param foundTimes 对应时间点列表
+     * @param time 时间戳（用于记录找回时间）
+     * @param source 来源描述
+     */
     static void commitCompleteFourQrGroups(Map<Integer, Map<Integer, Map<String, Integer>>> pendingGroups,
                                            PageCollector collector,
                                            Map<Integer, double[]> pageTimes,
@@ -624,6 +661,12 @@ public class VideoQrDecoder {
         }
     }
 
+    /**
+     * 从投票中找出得票最多的内容。如有唯一最高票返回该内容；
+     * 有平票（两个及以上内容得票相同）返回 null，避免引入错误数据。
+     * @param votes 内容 → 投票次数映射
+     * @return 唯一最高票的内容；平票或空时返回 null
+     */
     private static String mostVotedContent(Map<String, Integer> votes) {
         if (votes == null || votes.isEmpty()) return null;
         String best = null;
@@ -641,6 +684,14 @@ public class VideoQrDecoder {
         return tied ? null : best;
     }
 
+    /**
+     * 判断是否存在明确完整的页组，可用于提前结束补采。
+     * 条件：目标缺页非空，且 pending 中对应的页组有完整候选（数量正确+每页有唯一最高票+内容合法）。
+     * @param targetPages 目标缺页集合
+     * @param pending 页组投票缓存
+     * @param manifest 传输清单（用于限制页数）
+     * @return 是否存在明确完整的页组
+     */
     private static boolean hasUnambiguousCompletePageGroup(java.util.Set<Integer> targetPages,
                                                              Map<Integer, Map<Integer, Map<String, Integer>>> pending,
                                                              TransferManifest manifest) {
@@ -657,6 +708,13 @@ public class VideoQrDecoder {
         return true;
     }
 
+    /**
+     * 检查页组是否全部已存在于收集器中。
+     * @param start 页组起始页码
+     * @param count 期望的页数
+     * @param collector 页面收集器
+     * @return 是否全部已存在
+     */
     private static boolean allPagesPresent(int start, int count, PageCollector collector) {
         for (int offset = 0; offset < count; offset++) {
             if (!collector.getPageContentMap().containsKey(start + offset)) return false;
@@ -664,6 +722,12 @@ public class VideoQrDecoder {
         return true;
     }
 
+    /**
+     * 检查组内所有页是否全部已收集到。
+     * @param group 页号列表
+     * @param collector 页面收集器
+     * @return 是否全部已收集
+     */
     private static boolean allPagesFound(List<Integer> group, PageCollector collector) {
         for (Integer page : group) {
             if (!collector.getPageContentMap().containsKey(page)) {
@@ -673,6 +737,17 @@ public class VideoQrDecoder {
         return true;
     }
 
+    /**
+     * 接收补采阶段的识别结果：对比目标缺页，将新找回的页码和时间点记录到 foundPages/foundTimes。
+     * @param decodedPages 解码结果列表
+     * @param collector 页面收集器
+     * @param pageTimes 页码时间映射
+     * @param targetPages 目标缺页集合
+     * @param foundPages 已找回页码列表（被修改）
+     * @param foundTimes 对应时间点列表（被修改）
+     * @param time 当前帧时间戳
+     * @param source 来源描述
+     */
     private static void acceptRescuePages(List<String> decodedPages, PageCollector collector,
                                           Map<Integer, double[]> pageTimes, java.util.Set<Integer> targetPages,
                                           List<Integer> foundPages, List<Double> foundTimes,
@@ -692,7 +767,17 @@ public class VideoQrDecoder {
         }
     }
 
-    /** 原子接收单帧数据：四码模式要求一帧中的预期连续页全部解出，否则整帧不入库。 */
+    /**
+     * 原子接收单帧数据：四码模式要求一帧中的预期连续页全部解出，否则整帧不入库。
+     * 调用 {@link PageCollector#acceptFrame} 并记录已接受页码的时间点。
+     * 切换到四码模式时清空 pageTimes。
+     * @param decoded 解码结果列表
+     * @param collector 页面收集器
+     * @param pageTimes 页码时间映射
+     * @param time 当前帧时间戳
+     * @param source 来源描述
+     * @return 接受的页码列表
+     */
     static List<Integer> acceptFramePages(List<String> decoded, PageCollector collector,
                                           Map<Integer, double[]> pageTimes, double time,
                                           String source) {
@@ -711,7 +796,10 @@ public class VideoQrDecoder {
     }
 
     /**
-     * 把连续缺页（851,852,853）合并成一组，一组只回读一次窗口
+     * 将连续缺页（如 [851, 852, 853]）合并成连续区间组，每组只回读一次时间窗口。
+     * 减少回读次数：如果 851~860 都是缺页，不会逐个窗口回读 10 次，而是合并为一个窗口。
+     * @param pages 缺页列表（已排序）
+     * @return 连续区间组列表
      */
     private static List<List<Integer>> groupConsecutive(List<Integer> pages) {
         List<List<Integer>> groups = new ArrayList<>();
@@ -790,7 +878,11 @@ public class VideoQrDecoder {
     }
 
     /**
-     * 记录某页出现的时间点
+     * 记录某页首次和末次出现的时间点。同一个页码可能在视频中多次出现，
+     * 这里维护首次出现时间和末次出现时间，供补采窗口计算使用。
+     * @param pageTimes 页码 → [首次出现时间, 末次出现时间] 映射
+     * @param decode 解码结果（含页码前缀）
+     * @param time 当前帧时间戳（秒）
      */
     private static void recordPageTime(Map<Integer, double[]> pageTimes, String decode, double time) {
         Integer page = PageCollector.parsePage(decode);
@@ -807,6 +899,11 @@ public class VideoQrDecoder {
         });
     }
 
+    /**
+     * 将页号列表格式化为范围字符串。单页返回 "851"，多页返回 "851~853"。
+     * @param group 页号列表
+     * @return 页号范围字符串
+     */
     private static String describeRange(List<Integer> group) {
         if (group.size() == 1) {
             return String.valueOf(group.get(0));
@@ -932,6 +1029,12 @@ public class VideoQrDecoder {
         });
     }
 
+    /**
+     * 将解码结果去重后追加到目标列表。跳过 null 值和已存在于 target 中的重复项。
+     * 用于累积多次解码的结果（如多引擎尝试）。
+     * @param target 目标累积列表
+     * @param decoded 待去重的解码结果列表
+     */
     private static void addUniqueDecoded(List<String> target, List<String> decoded) {
         if (decoded == null) {
             return;
@@ -943,6 +1046,12 @@ public class VideoQrDecoder {
         }
     }
 
+    /**
+     * 检查解码结果中是否包含传输清单行（以 QRF2| 开头）。
+     * 用于判断是否为清单控制帧。
+     * @param decoded 解码结果列表
+     * @return 是否包含清单行
+     */
     private static boolean containsManifest(List<String> decoded) {
         if (decoded == null) {
             return false;
@@ -970,6 +1079,13 @@ public class VideoQrDecoder {
         return sig;
     }
 
+    /**
+     * 判断两个 32x32 特征签名是否足够接近（视为同一画面）。
+     * 计算对应像素绝对差之和的平均值，低于阈值说明画面未变化，无需重识别。
+     * @param current 当前帧特征签名
+     * @param last 上一帧特征签名
+     * @return 是否视为同一画面
+     */
     private static boolean isDuplicate(int[] current, int[] last) {
         long diff = 0;
         for (int i = 0; i < current.length; i++) {
@@ -988,6 +1104,11 @@ public class VideoQrDecoder {
         return image;
     }
 
+    /**
+     * 将毫秒转换为可读时间字符串。minutes>0 返回 "X分Y秒"，否则返回 "Y秒"。
+     * @param millis 毫秒数
+     * @return 格式化后的时间字符串
+     */
     private static String formatDuration(long millis) {
         long totalSeconds = millis / 1000;
         long minutes = totalSeconds / 60;
@@ -998,6 +1119,12 @@ public class VideoQrDecoder {
         return seconds + "秒";
     }
 
+    /**
+     * 将毫秒转换为 ETA 预估时间字符串。不足 1 秒返回 "不足1秒"；
+     * 大于 1 秒返回 "约X分Y秒" 或 "约Y秒"，并对齐到整秒避免显示"约0秒"。
+     * @param millis 毫秒数
+     * @return 可读的预估剩余时间字符串
+     */
     private static String formatEta(long millis) {
         if (millis > 0 && millis < 1000) {
             return "不足1秒";

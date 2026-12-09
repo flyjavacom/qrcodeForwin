@@ -31,6 +31,6 @@ public class Main {
         // 执行清理操作
         System.out.println("Cleaning up resources...");
         // 关闭数据库连接、释放文件句柄等
-        FFmpegUtil.clernFFmpeg();
+        FFmpegUtil.cleanFFmpeg();
     }
 }

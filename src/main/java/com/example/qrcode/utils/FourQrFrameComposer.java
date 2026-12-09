@@ -17,22 +17,64 @@ import java.util.Locale;
 import java.util.Base64;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.concurrent.ConcurrentHashMap;
 
-/** Creates a 2x2 playback frame without changing the legacy QR payloads. */
+/**
+ * 四码帧合成器：将离散的数据页二维码合成为 2x2 布局的播放帧。
+ * <p>
+ * 每帧最多包含 4 个二维码（左上、右上、左下、右下），页码连续。
+ * 支持两种输入模式：
+ * <ul>
+ *   <li>{@link #composeFile(Path, Path, ProgressListener)}：直接从字节数组生成四码帧，不落盘中间页</li>
+ *   <li>{@link #composeFolder(String, String, ProgressListener)}：从已落盘的单码 PNG 图片目录合成四码帧</li>
+ * </ul>
+ * <p>
+ * 内部使用页面级缓存避免重复调用 ZXing/BoofCV 编码，提升合成速度。
+ */
 public final class FourQrFrameComposer {
+    /** 单码二维码尺寸（500×500） */
     public static final int CODE_SIZE = 500;
+    /** 四码播放帧尺寸（1080×1080） */
     public static final int FRAME_SIZE = 1080;
+    /** 最小停留时长（毫秒）— 用于播放器判断每帧展示时间 */
     public static final int MIN_DWELL_MILLIS = 200;
+    /** 外边距：二维码距画布边缘的像素距离 */
     private static final int OUTER_MARGIN = 20;
+    /** 四码之间的间距（像素） */
     private static final int GUTTER = 40;
+    /** 输出帧文件名前缀 */
     private static final String OUTPUT_PREFIX = "four_qr_frame_";
+    /** 页码正则：匹配 qr_code_数字.png/jpg */
     private static final Pattern PAGE_NUMBER = Pattern.compile("qr_code_(\\d+)\\.(png|jpe?g)", Pattern.CASE_INSENSITIVE);
+
+    /** 页面级编码缓存：key 为页内容字符串，value 为编码后的 BufferedImage。
+     * 使用 ConcurrentHashMap + computeIfAbsent 保证线程安全，
+     * 避免同一页内容被多次调用 ZXIng 重新编码。 */
+    private static final ConcurrentHashMap<String, BufferedImage> PAGE_ENCODE_CACHE =
+            new ConcurrentHashMap<>();
 
     public interface ProgressListener {
         void onProgress(int completedFrames, int totalFrames);
     }
 
     private FourQrFrameComposer() { }
+
+    /**
+     * 缓存感知的 QR 编码：同一内容只编码一次。
+     * 使用 computeIfAbsent 保证原子性，避免重复调用 ZXing/BoofCV。
+     * @param payload 要编码的二维码内容字符串
+     * @return 编码后的 BufferedImage（500×500）
+     * @throws IOException 编码失败时抛出
+     */
+    private static BufferedImage cachedEncode(String payload) throws IOException {
+        return PAGE_ENCODE_CACHE.computeIfAbsent(payload, p -> {
+            try {
+                return QRCodeUtil.encodeToImage(p);
+            } catch (IOException e) {
+                throw new RuntimeException("QR 编码失败", e);
+            }
+        });
+    }
 
     /** Encodes source bytes straight into four-QR frames without persisting single-QR pages. */
     public static Path composeFile(Path sourceFile, Path outputDir, ProgressListener listener) throws IOException {
@@ -63,9 +105,9 @@ public final class FourQrFrameComposer {
         clearOldFrames(outputDir);
         int frameCount = 1 + (dataPageCount + 3) / 4;
         int frameIndex = 0;
-        BufferedImage control = QRCodeUtil.encodeToImage(manifest.toPayload());
+        BufferedImage control = cachedEncode(manifest.toPayload());
         String firstPayload = pagePayload(contents, 0);
-        BufferedImage first = QRCodeUtil.encodeToImage(firstPayload);
+        BufferedImage first = cachedEncode(firstPayload);
         writeFrame(outputDir, frameIndex++, composeFrame(java.util.Arrays.asList(control, first, first, first)));
         if (listener != null) listener.onProgress(frameIndex, frameCount);
 
@@ -73,7 +115,7 @@ public final class FourQrFrameComposer {
             List<BufferedImage> codes = new ArrayList<>(4);
             int end = Math.min(firstPage + 4, dataPageCount);
             for (int page = firstPage; page < end; page++) {
-                codes.add(QRCodeUtil.encodeToImage(pagePayload(contents, page)));
+                codes.add(cachedEncode(pagePayload(contents, page)));
             }
             writeFrame(outputDir, frameIndex++, composeFrame(codes));
             if (listener != null) listener.onProgress(frameIndex, frameCount);

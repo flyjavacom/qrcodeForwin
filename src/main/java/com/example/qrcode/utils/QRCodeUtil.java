@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.IOException;
 import java.awt.Rectangle;
 import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -15,13 +16,33 @@ import java.util.List;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 
+/**
+ * 二维码编解码统一入口：封装 ZXing、BoofCV、OpenCV WeChatQRCode 三个引擎的调用。
+ * <p>
+ * 编码侧按优先级回退：ZXing → BoofCV → 抛出异常。
+ * 解码侧按实测耗时排序：BoofCV(≈65ms) → ZXing(≈65ms) → OpenCV(≈249ms)。
+ * 非稳定帧（翻页过渡）只跑 BoofCV 快速试一次；稳定帧和"有码但未解出"的帧走完整链。
+ * </p>
+ *
+ * @see QRCodeUtilForZxing
+ * @see QRCodeUtilForBoofcv
+ * @see QRCodeUtilForOpencv
+ */
 public class QRCodeUtil {
 
+    /** OpenCV WeChatQRCode 引擎是否可用（LinkageError 时置 false，避免反复尝试） */
     private static volatile boolean openCvDecoderAvailable = true;
 
-    /** 一页二维码的有效内容长度下限 */
+    /** 一页二维码的有效内容长度下限：长度小于此值的解码结果视为无效（防止误识） */
     private static final int MIN_VALID_LENGTH = 20;
 
+    /**
+     * 将字符串编码为二维码图像（内存模式）。
+     * 回退策略：ZXing → BoofCV → 抛出 IOException。
+     * @param contents 要编码的字符串内容
+     * @return 500×500 的 BufferedImage（TYPE_INT_RGB）
+     * @throws IOException 所有引擎都失败时抛出
+     */
     public static BufferedImage encodeToImage(String contents) throws IOException {
         try {
             return QRCodeUtilForZxing.encodeToImage(contents);
@@ -37,12 +58,13 @@ public class QRCodeUtil {
     }
 
     /**
-     * 文本生成二维码文件
-     * @param contents
-     * @param filePath  需要生成二维码图片完整地址  默认是png图片
-     * @throws IOException
+     * 将文本内容生成为二维码图片文件。
+     * 自动创建父目录，回退策略：ZXing → BoofCV。
+     * @param contents 要编码的文本内容
+     * @param filePath 输出文件完整路径（默认 .png 格式）
+     * @throws IOException 编码失败或文件写入失败时抛出
      */
-    public static void encode(String contents,String filePath) throws IOException {
+    public static void encode(String contents, String filePath) throws IOException {
         java.nio.file.Path output = Paths.get(filePath).toAbsolutePath();
         java.nio.file.Path parent = output.getParent();
         if (parent != null) {
@@ -65,8 +87,13 @@ public class QRCodeUtil {
     }
 
     /**
-     * 解码一帧中的一个或多个二维码。
-     * 单码图仍使用旧解码逻辑；检测到多个二维码时先按检测区域裁剪，再逐张调用旧解码器。
+     * 解码单帧图像中的一个或多个二维码（区域分割 + 逐区解码）。
+     * <p>
+     * 流程：BoofCV 定位区域 → 逐个区域裁剪解码 → BoofCV 已解出的文本作为兜底。
+     * 如果只检测到 ≤1 个二维码区域，则走单码解码路径。
+     * </p>
+     * @param image 待解码的图像
+     * @return 解码结果的文本列表；解码失败或无二维码时返回空列表
      */
     public static List<String> decodeAll(BufferedImage image) {
         if (image == null) {
@@ -107,9 +134,14 @@ public class QRCodeUtil {
     }
 
     /**
-     * 多码画面的强解补充：对已定位出的每个二维码区域分别运行完整解码链。
-     * 普通 decodeAll 即使读出同一画面的其它二维码，也可能有一个区域没解出；
-     * 因此补采时不能只在整张图完全没有结果时才重试。
+     * 多码画面的强力解码：对每个已定位的二维码区域分别运行完整识别链（BoofCV → ZXing → OpenCV）。
+     * <p>
+     * 与 {@link #decodeAll(BufferedImage)} 的区别：decodeAll 使用 BoofCV 的内置解码，
+     * 本方法对每个区域都调用 decodeDetailed 进行完整引擎回退，成功率更高但耗时更久。
+     * 主要用于缺页定向补采场景。
+     * </p>
+     * @param image 待解码的图像
+     * @return 解码结果的文本列表（去重后返回）；无结果时返回空列表
      */
     public static List<String> decodeAllHeavy(BufferedImage image) {
         if (image == null) {
@@ -148,9 +180,13 @@ public class QRCodeUtil {
     }
 
     /**
-     * Four-code playback fallback: split a 16:9 video frame into overlapping quadrants,
-     * then run the legacy single-QR decoder on each crop. The overlap protects codes that
-     * sit near the split lines and duplicate results are removed by their full payload.
+     * 四码画面回退解码：将 16:9 视频帧分成 4 个重叠象限，逐个运行单码解码器。
+     * <p>
+     * 重叠区域宽度为画宽/24（至少 8px），保护靠近分割线的二维码不被截断。
+     * 结果去重基于完整 payload 字符串，而非简单 text 比较。
+     * </p>
+     * @param image 16:9 四码帧图像
+     * @return 四个象限解码结果的并集（去重）；无结果时返回空列表
      */
     public static List<String> decodeFourQuadrants(BufferedImage image) {
         if (image == null) return java.util.Collections.emptyList();
@@ -175,12 +211,26 @@ public class QRCodeUtil {
         return results;
     }
 
+    /**
+     * 裁剪并复制图像的指定区域。
+     * 使用双三次插值和高质量渲染，避免二维码裁剪时产生锯齿或模糊。
+     * @param source 源图像
+     * @param bounds 要裁剪的矩形区域
+     * @return 裁剪后的新 BufferedImage
+     */
     private static BufferedImage copyCrop(BufferedImage source, Rectangle bounds) {
+        // 保持原图的像素类型：灰度图保持灰度，彩色图转为BGR便于OpenCV引擎直接消费
         int type = source.getType() == BufferedImage.TYPE_BYTE_GRAY
                 ? BufferedImage.TYPE_BYTE_GRAY : BufferedImage.TYPE_3BYTE_BGR;
         BufferedImage copy = new BufferedImage(bounds.width, bounds.height, type);
         Graphics2D graphics = copy.createGraphics();
         try {
+            // 双三次插值：平滑缩放，减少二维码模块边缘锯齿
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            // 渲染质量优先：牺牲少量性能换取更高的图像质量
+            graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            // 抗锯齿开启：消除裁剪边缘的锯齿效应
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             graphics.drawImage(source, 0, 0, bounds.width, bounds.height,
                     bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height, null);
         } finally {
@@ -189,11 +239,25 @@ public class QRCodeUtil {
         return copy;
     }
 
+    /**
+     * 从文件路径解码二维码：先读取图像，再调用内存解码。
+     * @param filePath 二维码图片的完整文件路径
+     * @return 解码后的文本；读取失败或无二维码时返回 null
+     * @throws IOException 文件读取异常时抛出
+     */
     public static List<String> decodeAll(String filePath) throws IOException {
         BufferedImage image = ImageIO.read(new File(filePath));
         return decodeAll(image);
     }
 
+    /**
+     * 扩大并裁剪边界到图像范围内：为二维码检测区域添加边际余量。
+     * 边际余量为区域最大边长的 4%（至少 8px），保护二维码安静区不被裁剪掉。
+     * @param source 原始边界
+     * @param width 图像宽度
+     * @param height 图像高度
+     * @return 扩大后的边界矩形
+     */
     private static Rectangle expandAndClip(Rectangle source, int width, int height) {
         int margin = Math.max(8, (int) Math.ceil(Math.max(source.width, source.height) * 0.04));
         int x1 = Math.max(0, source.x - margin);
@@ -204,10 +268,13 @@ public class QRCodeUtil {
     }
 
     /**
-     * 解析QRCode二维码（文件方式）
-     * @param filePath  需要解析二维码图片完整地址
+     * 从文件路径解析二维码：先读取图像，再调用内存解码。
+     * 适用于单码图片文件（旧协议场景）。
+     * @param filePath 二维码图片的完整文件路径
+     * @return 解码后的文本；读取失败时返回 null
+     * @throws IOException 文件读取异常时抛出
      */
-    public static String decode(String filePath ) throws IOException {
+    public static String decode(String filePath) throws IOException {
         BufferedImage image = ImageIO.read(new File(filePath));
         if (image == null) {
             return null;
@@ -216,35 +283,44 @@ public class QRCodeUtil {
     }
 
     /**
-     * 解析QRCode二维码（直接从内存图片解码，视频场景不再落盘读写）
-     * 识别顺序按实测耗时/成功率排：Boofcv(51ms,80%) → Zxing(65ms,49%) → Opencv(249ms,78%)
-     * 前两个都是毫秒级，Opencv 只在前两个都失败时才走到，避免每张废帧都跑最重的引擎
+     * 从内存图像解析单个二维码：默认走完整识别链（stablePage=true）。
+     * 识别顺序按实测耗时/成功率排：BoofCV(≈51ms, 80%) → ZXing(≈65ms, 49%) → OpenCV(≈249ms, 78%)。
+     * 前两个引擎都是毫秒级，OpenCV 只在前两个都失败时才执行，避免每张废帧都跑最重的引擎。
+     * @param image 待解码的内存图像
+     * @return 解码后的文本；无结果时返回 null
      */
     public static String decode(BufferedImage image) {
         return decode(image, true);
     }
 
     /**
-     * 解析QRCode二维码（直接从内存图片解码，视频场景不再落盘读写）
-     *
-     * @param stablePage 该画面是否为"停留稳定"的页面。
-     *                   视频里翻页过渡帧占了一半左右，这些帧跑完整识别链几乎都是失败，
-     *                   而 OpenCV 微信引擎单帧要 650ms、Zxing 也要 200ms，代价很高。
-     *                   因此非稳定画面只用 Boofcv（约 65ms）快速试一次，
-     *                   除非确实检测到了二维码区域（说明是真正的二维码页，只是没解出来）。
+     * 从内存图像解析单个二维码，根据画面稳定性选择识别策略。
+     * <p>
+     * 视频里翻页过渡帧占了一半左右，这些帧跑完整识别链几乎都是失败，
+     * 而 OpenCV 微信引擎单帧约 650ms、ZXing 约 200ms，代价很高。
+     * 非稳定画面只用 BoofCV（约 65ms）快速试一次；
+     * 稳定帧或"有码但未解出"的画面才走完整引擎链。
+     * </p>
+     * @param image 待解码的内存图像
+     * @param stablePage 该画面是否为"停留稳定"的页（非翻页过渡帧）
+     * @return 解码后的文本；无结果时返回 null
      */
     public static String decode(BufferedImage image, boolean stablePage) {
         return decodeDetailed(image, stablePage, false).text;
     }
 
     /**
-     * 识别结果明细：解出的文本 + Boofcv 是否在画面里找到二维码区域
-     *
-     * detections 大于 0 而 text 为空，说明"确实有二维码、但没解出来"，
-     * 这种画面值得用更重的引擎（OpenCV）再试一次；detections 为 0 的多是翻页过渡帧，重试没有意义。
+     * 解码结果的数据载体：包含识别出的文本和 BoofCV 检测到的二维码区域数。
+     * <p>
+     * {@code detections > 0 && text == null} 说明画面中确实有二维码但轻量引擎没解出来，
+     * 这种画面值得用更重的 OpenCV 引擎再试一次；{@code detections == 0} 的多是翻页过渡帧，
+     * 重试没有意义。
+     * </p>
      */
     public static class Outcome {
+        /** 成功解码出的文本内容；为空表示该次解码失败 */
         public final String text;
+        /** BoofCV 在画面中检测到的二维码区域数量 */
         public final int detections;
 
         Outcome(String text, int detections) {
@@ -254,15 +330,15 @@ public class QRCodeUtil {
     }
 
     /**
-     * 解析QRCode二维码（直接从内存图片解码，视频场景不再落盘读写）
-     *
-     * @param stablePage 该画面是否为"停留稳定"的页面。
-     *                   视频里翻页过渡帧占了一半左右，这些帧跑完整识别链几乎都是失败，
-     *                   而 OpenCV 微信引擎单帧要 650ms、Zxing 也要 200ms，代价很高。
-     *                   因此非稳定画面只用 Boofcv（约 65ms）快速试一次，
-     *                   除非确实检测到了二维码区域（说明是真正的二维码页，只是没解出来）。
-     * @param forceHeavy 无条件使用最重的 OpenCV 引擎。用于"已确认是真正的二维码页、
-     *                   但轻量引擎全都解不出"的兜底重试，以及缺页定向补采。
+     * 完整的三引擎解码链：BoofCV → ZXing → OpenCV，按画面稳定度和检测结果动态选择。
+     * <p>
+     * {@code stablePage=false} 且无二维码区域时：仅跑 BoofCV，直接返回（跳过 ZXing/OpenCV）。
+     * {@code forceHeavy=true} 时：跳过所有短路判断，直接调用 OpenCV。
+     * </p>
+     * @param image 待解码的内存图像
+     * @param stablePage 该画面是否为"停留稳定"的页
+     * @param forceHeavy 是否强制使用最重的 OpenCV 引擎
+     * @return 解码结果（文本 + 检测数）
      */
     public static Outcome decodeDetailed(BufferedImage image, boolean stablePage, boolean forceHeavy) {
         if (image == null) {
