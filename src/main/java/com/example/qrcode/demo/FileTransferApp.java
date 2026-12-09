@@ -4,6 +4,7 @@ import com.example.qrcode.utils.FileConvertUtil;
 import com.example.qrcode.utils.FourQrFrameComposer;
 import com.example.qrcode.utils.VideoQrDecoder;
 
+import javax.swing.Action;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.BorderFactory;
@@ -36,11 +37,13 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Window;
 import java.awt.Toolkit;
+import java.awt.event.ActionEvent;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
@@ -52,6 +55,8 @@ public class FileTransferApp extends JFrame {
     private static final Color SURFACE = Color.WHITE;
     private static final Color TEXT = new Color(0x182230);
     private static final Color MUTED = new Color(0x637083);
+    private static final Color SUCCESS = new Color(0x18733D);
+    private static final Color ERROR = new Color(0xB42318);
     private static final Color ACCENT = new Color(0x1769AA);
     private static final Color BORDER = new Color(0xE0E7EF);
 
@@ -65,7 +70,7 @@ public class FileTransferApp extends JFrame {
     private final JTextField receivedFilePathField = new JTextField("尚未解析文件");
     private final JTextPane statusTextPane = new JTextPane();
     private final JProgressBar progressBar = new JProgressBar(0, 100);
-    private final JFileChooser fileChooser = new JFileChooser();
+    private final JFileChooser fileChooser;
     private final JTextArea taskLabel = wrappedTextArea("准备就绪", 2, 12);
     private final TransferAppSettings settings = TransferAppSettings.load();
 
@@ -77,6 +82,7 @@ public class FileTransferApp extends JFrame {
         getContentPane().setBackground(BACKGROUND);
         setFont(new Font("Microsoft YaHei UI", Font.PLAIN, 14));
         applyUiDefaults();
+        fileChooser = createFileChooser(settings.getQrOutputDirectory());
 
         statusTextPane.setEditable(false);
         statusTextPane.setFont(new Font("Microsoft YaHei UI", Font.PLAIN, 13));
@@ -412,11 +418,7 @@ public class FileTransferApp extends JFrame {
                 new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date()));
         runTask("正在识别二维码图片：" + folder.getName(),
                 () -> FileConvertUtil.qrCode4ToFile(folder.getAbsolutePath(), output.toString()),
-                result -> {
-                    setReceivedResult(new File(result).toPath());
-                    showArtifactDialog("文件恢复完成", "文件已恢复：\n" + result,
-                            new ArtifactLocation("打开恢复文件目录", new File(result).toPath()));
-                });
+                this::showRecoveredFile);
     }
 
     private void selectVideoForDecoding() {
@@ -444,14 +446,15 @@ public class FileTransferApp extends JFrame {
                             appendStatus("[视频 " + percent + "%] " + message);
                         }
                     });
-        }, result -> {
-            updateProgress(100, "完成");
-            setReceivedResult(new File(result).toPath());
-            showArtifactDialog("文件恢复完成", "文件已恢复：\n" + result
-                            + "\n\n已识别二维码和缺页清单保存在：\n" + output,
-                    new ArtifactLocation("打开结果目录", output),
-                    new ArtifactLocation("打开补拍二维码目录", output.resolve("recognized_qr")));
-        });
+        }, this::showRecoveredFile, output);
+    }
+
+    private void showRecoveredFile(String result) {
+        updateProgress(100, "完成");
+        Path recovered = new File(result).toPath();
+        setReceivedResult(recovered);
+        showArtifactDialog("文件恢复完成", "文件已恢复：\n" + result, SUCCESS,
+                new ArtifactLocation("打开恢复文件目录", recovered));
     }
 
     private void showUsage() {
@@ -459,9 +462,9 @@ public class FileTransferApp extends JFrame {
                 "文件传输工具使用说明\n\n"
                 + "一、发送文件\n选择文件后直接生成新协议四码二维码图片，不落盘中间单码图片，也不生成视频。每帧最多 4 个二维码；生成图片位置、打开文件夹和播放按钮显示在发送文件区域下方。当前单文件上限为 7 MiB。\n\n"
                 + "二、接收二维码图片\n选择包含二维码图片的文件夹。恢复文件会写入该图片文件夹旁边、以输入文件夹名称和时间命名的结果目录。新协议单码图片请连同 transfer_manifest.txt 一起保留；新版恢复文件按原文件名开头并追加生成时间。旧协议没有原文件名信息，会使用 recovered 开头。\n\n"
-                + "三、接收二维码视频\n选择手机拍摄的视频。识别二维码、缺页清单和恢复文件会写入视频文件旁边、以视频文件名和时间命名的结果目录。建议使用原始视频，不要通过聊天软件压缩。\n\n"
+                + "三、接收二维码视频\n选择手机拍摄的视频。恢复文件会写入视频文件旁边、以视频文件名和时间命名的结果目录。建议使用原始视频，不要通过聊天软件压缩。\n\n"
                 + "四、四码图片播放\n生成完成后，可点击发送文件区域中的“播放图片”或结果弹窗中的“立即播放”。默认停留时间为 0.2 秒，可在顶部“播放速度”设置中修改；播放窗口也可以临时减慢或加快。接收端必须使用支持多码帧和清单校验的新版本。\n\n"
-                + "五、完整性与补拍\n新协议清单包含原文件名、页数、文件大小和 SHA-256。缺页或校验失败时不会输出成功文件。视频识别产生的补拍二维码保存在本次视频结果目录的 recognized_qr 子目录。\n\n"
+                + "五、完整性与补拍\n新协议清单包含原文件名、页数、文件大小和 SHA-256。缺页或校验失败时不会输出成功文件。视频恢复失败后，已识别二维码保存在本次视频结果目录的 recognized_qr 子目录，缺页清单保存在结果目录中。\n\n"
                 + "六、应用配置\n目录设置用于选择发送文件、接收二维码图片或接收视频时，选择窗口默认打开的目录；二维码图片、视频和恢复文件等过程产物位于相应输入旁边的结果目录。播放速度通过单独的“播放速度”设置调整。目录不存在时程序会自动创建。配置保存在当前 Windows 用户目录下的 .qrcode-forwin/settings.properties。\n\n"
                 + "传输前建议先用小文件测试拍摄距离、对焦和清晰度。"
         );
@@ -536,7 +539,7 @@ public class FileTransferApp extends JFrame {
         styleButton(browse, false);
         browse.setPreferredSize(new Dimension(94, 36));
         browse.addActionListener(e -> {
-            JFileChooser chooser = new JFileChooser(field.getText());
+            JFileChooser chooser = createFileChooser(field.getText());
             chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
             chooser.setDialogTitle("选择" + label);
             if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
@@ -559,6 +562,43 @@ public class FileTransferApp extends JFrame {
             throw new IOException("目录不可写：" + path);
         }
         return path.toString();
+    }
+
+    private static JFileChooser createFileChooser(String directory) {
+        JFileChooser chooser = new JFileChooser(directory);
+        Action detailsView = chooser.getActionMap().get("viewTypeDetails");
+        if (detailsView != null) {
+            detailsView.actionPerformed(new ActionEvent(chooser, ActionEvent.ACTION_PERFORMED, "viewTypeDetails"));
+        }
+
+        JPanel navigation = new JPanel();
+        navigation.setLayout(new BoxLayout(navigation, BoxLayout.Y_AXIS));
+        navigation.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 4));
+        JButton parent = new JButton("返回上一级");
+        parent.addActionListener(e -> chooser.changeToParentDirectory());
+        navigation.add(parent);
+        navigation.add(Box.createVerticalStrut(6));
+        navigation.add(new JLabel("双击进入文件夹"));
+
+        JLabel size = new JLabel("文件大小：—");
+        navigation.add(Box.createVerticalStrut(12));
+        navigation.add(size);
+        chooser.setAccessory(navigation);
+        chooser.addPropertyChangeListener(JFileChooser.SELECTED_FILE_CHANGED_PROPERTY, e -> {
+            File selected = chooser.getSelectedFile();
+            size.setText(selected != null && selected.isFile()
+                    ? "文件大小：" + String.format(Locale.ROOT, "%,d B", selected.length())
+                    : "文件大小：—");
+        });
+        chooser.addPropertyChangeListener(JFileChooser.DIRECTORY_CHANGED_PROPERTY,
+                e -> parent.setEnabled(canGoToParent(chooser)));
+        parent.setEnabled(canGoToParent(chooser));
+        return chooser;
+    }
+
+    private static boolean canGoToParent(JFileChooser chooser) {
+        File directory = chooser.getCurrentDirectory();
+        return directory != null && chooser.getFileSystemView().getParentDirectory(directory) != null;
     }
 
     private void setChooserDirectoryFromSettings() {
@@ -626,6 +666,10 @@ public class FileTransferApp extends JFrame {
     }
 
     private <T> void runTask(String startMessage, Callable<T> task, Consumer<T> onSuccess) {
+        runTask(startMessage, task, onSuccess, null);
+    }
+
+    private <T> void runTask(String startMessage, Callable<T> task, Consumer<T> onSuccess, Path videoOutput) {
         setBusy(true);
         taskLabel.setText(startMessage);
         progressBar.setIndeterminate(true);
@@ -650,11 +694,18 @@ public class FileTransferApp extends JFrame {
                     Throwable cause = ex.getCause() == null ? ex : ex.getCause();
                     String message = cause.getMessage() == null ? cause.toString() : cause.getMessage();
                     appendStatus("处理失败：" + message);
-                    if (cause instanceof FileConvertUtil.DataIncompleteException) {
-                        showScrollableMessage("数据不完整", message, JOptionPane.WARNING_MESSAGE);
+                    boolean incomplete = cause instanceof FileConvertUtil.DataIncompleteException;
+                    String title = incomplete ? "数据不完整" : "处理失败";
+                    if (incomplete) {
                         updateProgress(0, "数据不完整，未生成文件");
+                    }
+                    if (videoOutput != null && java.nio.file.Files.isRegularFile(videoOutput.resolve("missing_pages.txt"))) {
+                        showArtifactDialog(title, message + "\n\n已识别二维码和缺页清单保存在：\n" + videoOutput,
+                                ERROR, new ArtifactLocation("打开补拍二维码目录", videoOutput.resolve("recognized_qr")));
+                    } else if (incomplete) {
+                        showScrollableMessage(title, message, JOptionPane.WARNING_MESSAGE);
                     } else {
-                        showError(message, "处理失败");
+                        showError(message, title);
                     }
                 }
             }
@@ -701,6 +752,10 @@ public class FileTransferApp extends JFrame {
     }
 
     private void showArtifactDialog(String title, String message, ArtifactLocation... locations) {
+        showArtifactDialog(title, message, TEXT, locations);
+    }
+
+    private void showArtifactDialog(String title, String message, Color messageColor, ArtifactLocation... locations) {
         Dimension usable = usableScreenSize();
         int width = Math.max(320, Math.min(700, usable.width - 20));
         int height = Math.max(220, Math.min(470, usable.height - 20));
@@ -711,6 +766,7 @@ public class FileTransferApp extends JFrame {
         description.setLineWrap(true);
         description.setWrapStyleWord(true);
         description.setOpaque(false);
+        description.setForeground(messageColor);
         description.setFont(new Font("Microsoft YaHei UI", Font.PLAIN, 13));
         description.setCaretPosition(0);
         JScrollPane messageScroll = new JScrollPane(description);
@@ -736,7 +792,8 @@ public class FileTransferApp extends JFrame {
         });
         actions.add(close);
         content.add(actions, BorderLayout.SOUTH);
-        JOptionPane pane = new JOptionPane(content, JOptionPane.INFORMATION_MESSAGE, JOptionPane.DEFAULT_OPTION);
+        int messageType = ERROR.equals(messageColor) ? JOptionPane.ERROR_MESSAGE : JOptionPane.INFORMATION_MESSAGE;
+        JOptionPane pane = new JOptionPane(content, messageType, JOptionPane.DEFAULT_OPTION);
         JDialog dialog = pane.createDialog(this, title);
         dialog.setModal(true);
         dialog.setResizable(true);

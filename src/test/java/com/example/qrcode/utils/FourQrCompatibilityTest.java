@@ -336,6 +336,8 @@ public class FourQrCompatibilityTest {
 
         assertArrayEquals(original, Files.readAllBytes(java.nio.file.Paths.get(recovered)));
         assertTrue(java.nio.file.Paths.get(recovered).getFileName().toString().startsWith("sample_"));
+        assertFalse(Files.exists(received.resolve("recognized_qr")));
+        assertFalse(Files.exists(received.resolve("missing_pages.txt")));
     }
 
     @Test
@@ -378,6 +380,17 @@ public class FourQrCompatibilityTest {
                 VideoQrDecoder.DEFAULT_FPS, null);
         assertArrayEquals(original, Files.readAllBytes(java.nio.file.Paths.get(recovered)));
         assertTrue(java.nio.file.Paths.get(recovered).getFileName().toString().startsWith("single_"));
+
+        Files.delete(singleFrames.resolve(String.format(Locale.ROOT, "b_page_%04d.png", manifest.totalPages - 1)));
+        String incompleteVideo = FFmpegUtil.geneteVideoFromImageDir(singleFrames.toString(), 5.0, "incomplete");
+        Path incompleteOutput = work.resolve("incomplete-received");
+        try {
+            VideoQrDecoder.videoToFile(incompleteVideo, incompleteOutput.toString(), VideoQrDecoder.DEFAULT_FPS, null);
+            fail("A video missing the final page must fail recovery");
+        } catch (FileConvertUtil.DataIncompleteException expected) {
+            assertTrue(Files.isRegularFile(incompleteOutput.resolve("recognized_qr/qr_code_0.png")));
+            assertTrue(Files.isRegularFile(incompleteOutput.resolve("missing_pages.txt")));
+        }
     }
 
     @Test

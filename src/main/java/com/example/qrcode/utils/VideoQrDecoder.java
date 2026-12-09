@@ -168,27 +168,29 @@ public class VideoQrDecoder {
             }
         }
 
-        if (listener != null) {
-            listener.onProgress("识别完成，共 " + collector.size() + " 页，正在做完整性校验并生成文件", 98);
+        report(listener, "识别完成，共 " + collector.size() + " 页，正在校验并生成文件", 97);
+        String recoveredFile;
+        try {
+            recoveredFile = FileConvertUtil.buildFileFromPages(outputDirPath, collector, unresolvedPages);
+        } catch (IOException recoveryFailure) {
+            report(listener, "文件恢复失败，正在保存已识别二维码和缺页清单", 98);
+            try {
+                FileConvertUtil.RecoveryInfo recovery = FileConvertUtil.saveVideoRecoveryFiles(
+                        outputDirPath, collector, (completed, total, eta) -> {
+                            String message = "[保存结果] 已生成 " + completed + "/" + total + " 张恢复二维码图片"
+                                    + (eta > 0 ? "，预计本阶段剩余约 " + formatEta(eta) : "");
+                            report(listener, message, 98);
+                        });
+                report(listener, "补拍二维码已保存到：" + recovery.recoveryDir
+                        + "，缺页清单已保存到：" + recovery.reportPath, 99);
+            } catch (IOException saveFailure) {
+                recoveryFailure.addSuppressed(saveFailure);
+                report(listener, "补拍文件保存失败：" + saveFailure.getMessage(), 99);
+            }
+            throw recoveryFailure;
         }
-        report(listener, "识别完成，共 " + collector.size() + " 页，正在保存恢复二维码图片", 97);
-        FileConvertUtil.RecoveryInfo recovery = FileConvertUtil.saveVideoRecoveryFiles(
-                outputDirPath, collector, (completed, total, eta) -> {
-                    String message = "[保存结果] 已生成 " + completed + "/" + total + " 张恢复二维码图片"
-                            + (eta > 0 ? "，预计本阶段剩余约 " + formatEta(eta) : "");
-                    report(listener, message, total <= 0 ? 97
-                            : 97 + (int) Math.min(1L, completed * 1L / total));
-                });
-        report(listener, "恢复二维码已保存 " + recovery.recognizedPageCount + " 页到：" + recovery.recoveryDir, 98);
-        report(listener, "缺页清单已保存到：" + recovery.reportPath, 98);
-        report(listener, "正在校验并生成最终文件", 99);
-        if (listener != null) {
-            listener.onProgress("已保存已识别二维码至 " + recovery.recoveryDir
-                    + "，缺页清单：" + recovery.reportPath, 99);
-        }
-        String recoveredFile = FileConvertUtil.buildFileFromPages(outputDirPath, collector, unresolvedPages);
         System.out.println("任务总耗时 " + formatDuration(System.currentTimeMillis() - startTime)
-                + "（含扫描、补采、保存恢复二维码和文件校验），共识别 " + collector.size() + " 页");
+                + "（含扫描、补采和文件校验），共识别 " + collector.size() + " 页");
         report(listener, "处理完成", 100);
         return recoveredFile;
     }
