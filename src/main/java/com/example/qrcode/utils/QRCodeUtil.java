@@ -437,11 +437,11 @@ public class QRCodeUtil {
 
 
     public static void main(String[] args) throws Exception {
-        //String filePath = "C:\\soft\\tesseract-ocr\\text\\temp_qr_codes/qr_code_35.png";
-       // String filePath = "C:\\soft\\tesseract-ocr\\text\\ocr/69.png";
-        String filePath = "C:\\soft\\二维码文件传输工具\\测试识别\\样票\\ffmpeg44.jpg";
+        // 使用相对路径或测试文件，不要硬编码Windows路径
+        String defaultTestPath = System.getProperty("user.home") + "/test_qr_code.png";
+        String filePath = args.length > 0 ? args[0] : defaultTestPath;
         String decode = decode(filePath);
-        System.out.println(decode);
+        System.out.println("解码结果: " + decode);
     }
 
     public static void main1(String[] args) throws Exception {

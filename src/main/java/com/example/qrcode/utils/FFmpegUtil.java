@@ -181,8 +181,10 @@ public class FFmpegUtil {
             while ((line = reader.readLine()) != null) {
                 output.append(line).append('\n');
             }
+        } finally {
+            process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            process.destroy();
         }
-        process.waitFor();
 
         String text = output.toString();
         java.util.regex.Matcher durationMatcher =
@@ -295,6 +297,96 @@ public class FFmpegUtil {
         String os = System.getProperty("os.name", "");
         File nullDevice = new File(os.toLowerCase(java.util.Locale.ROOT).contains("win") ? "NUL" : "/dev/null");
         return ProcessBuilder.Redirect.to(nullDevice);
+    }
+
+    /**
+     * 文件预检：检查视频文件是否有效（存在、可读、大小合理、可被 FFmpeg 探测）
+     * 
+     * @param videoFilePath 视频文件路径
+     * @return 检测结果，success=true 表示通过
+     * @throws IOException 文件无效时抛出详细说明
+     */
+    public static ValidationResult validateVideoFile(String videoFilePath) throws IOException {
+        File file = new File(videoFilePath);
+        
+        // 1. 文件存在性检查
+        if (!file.exists()) {
+            return new ValidationResult(false, "文件不存在：" + videoFilePath);
+        }
+        
+        // 2. 可读性检查
+        if (!file.canRead()) {
+            return new ValidationResult(false, "文件不可读，权限不足：" + videoFilePath);
+        }
+        
+        // 3. 文件大小检查（小于 100KB 的可能是无效文件）
+        long fileSize = file.length();
+        if (fileSize < 100 * 1024) {
+            return new ValidationResult(false, 
+                "文件过小（" + formatFileSize(fileSize) + "），可能不是有效的视频文件");
+        }
+        
+        // 4. 文件扩展名检查（仅警告，不阻断）
+        String lowerName = file.getName().toLowerCase();
+        boolean isVideoExt = lowerName.endsWith(".mp4") || lowerName.endsWith(".avi") || 
+                             lowerName.endsWith(".mov") || lowerName.endsWith(".wmv") || 
+                             lowerName.endsWith(".flv") || lowerName.endsWith(".webm");
+        if (!isVideoExt) {
+            return new ValidationResult(false, 
+                "文件扩展名不典型（" + getFileExtension(file.getName()) + "），但将继续尝试处理");
+        }
+        
+        // 5. FFmpeg 探测检查
+        try {
+            VideoInfo info = probeVideo(videoFilePath);
+            if (info.width <= 0 || info.height <= 0 || info.durationSeconds <= 0) {
+                return new ValidationResult(false, 
+                    "FFmpeg 无法解析视频信息，可能不是有效的视频文件");
+            }
+            return new ValidationResult(true, 
+                "文件有效：" + file.getName() + "（" + formatFileSize(fileSize) + "，" 
+                + info.width + "x" + info.height + "，" 
+                + String.format("%.1f", info.durationSeconds) + "秒）");
+        } catch (Exception e) {
+            return new ValidationResult(false, 
+                "FFmpeg 探测失败：" + e.getMessage());
+        }
+    }
+    
+    /**
+     * 文件验证结果
+     */
+    public static class ValidationResult {
+        public final boolean success;
+        public final String message;
+        
+        public ValidationResult(boolean success, String message) {
+            this.success = success;
+            this.message = message;
+        }
+        
+        @Override
+        public String toString() {
+            return "ValidationResult{success=" + success + ", message=\"" + message + "\"}";
+        }
+    }
+    
+    /**
+     * 格式化文件大小
+     */
+    public static String formatFileSize(long bytes) {
+        if (bytes < 1024) return bytes + "B";
+        if (bytes < 1024 * 1024) return String.format("%.1fKB", bytes / 1024.0);
+        if (bytes < 1024 * 1024 * 1024) return String.format("%.1fMB", bytes / (1024.0 * 1024));
+        return String.format("%.1fGB", bytes / (1024.0 * 1024 * 1024));
+    }
+    
+    /**
+     * 获取文件扩展名
+     */
+    public static String getFileExtension(String fileName) {
+        int lastDot = fileName.lastIndexOf('.');
+        return lastDot >= 0 ? fileName.substring(lastDot + 1) : "无扩展名";
     }
 
     /**
@@ -448,10 +540,17 @@ public class FFmpegUtil {
                     listener.onProgress(frameIndex, totalFrames, eta);
                 }
             }
+        } catch (IOException e) {
+            // 管道中断时的日志（正常情况：视频播放完毕）
+            if (frameIndex > 0) {
+                // 正常读完
+            } else {
+                throw new IOException("FFmpeg 管道读取失败，视频可能无法播放：" + videoFilePath, e);
+            }
         } finally {
             process.destroy();
+            process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS);
         }
-        process.waitFor();
         return frameIndex;
     }
 
@@ -505,17 +604,26 @@ public class FFmpegUtil {
             );
             Process process = processBuilder.start();
 
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println(line);  // 打印FFmpeg输出信息
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    System.out.println(line);  // 打印FFmpeg输出信息
+                }
             }
 
-            int exitCode = process.waitFor();
-            System.out.println("FFmpeg exited with code: " + exitCode);
+            boolean completed = process.waitFor(300, java.util.concurrent.TimeUnit.SECONDS);
+            if (!completed) {
+                System.err.println("FFmpeg 处理超时，强制终止");
+                process.destroyForcibly();
+            } else {
+                System.out.println("FFmpeg exited with code: " + process.exitValue());
+            }
 
-        } catch (IOException | InterruptedException e) {
-            e.printStackTrace();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("FFmpeg 处理被中断");
+        } catch (IOException e) {
+            System.err.println("FFmpeg 执行失败：" + e.getMessage());
         }
     }
 
@@ -594,17 +702,27 @@ public class FFmpegUtil {
             ProcessBuilder processBuilder = new ProcessBuilder(command);
             Process process = processBuilder.start();
 
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println(line);  // 打印FFmpeg输出信息
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    System.out.println(line);  // 打印FFmpeg输出信息
+                }
             }
 
-            int exitCode = process.waitFor();
-            System.out.println("合成图片FFmpeg exited with code: " + exitCode);
-            System.out.println(" 将4个二维码拼接成一个图片成功 " + outImagePath);
-        } catch (IOException | InterruptedException e) {
-            e.printStackTrace();
+            boolean completed = process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
+            if (!completed) {
+                System.err.println("FFmpeg 合成图片超时，强制终止");
+                process.destroyForcibly();
+            } else {
+                int exitCode = process.exitValue();
+                System.out.println("合成图片FFmpeg exited with code: " + exitCode);
+                System.out.println(" 将4个二维码拼接成一个图片成功 " + outImagePath);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("FFmpeg 合成图片被中断");
+        } catch (IOException e) {
+            System.err.println("FFmpeg 合成图片失败：" + e.getMessage());
         }
     }
 
@@ -710,7 +828,7 @@ public class FFmpegUtil {
 
             BufferedImage image = ImageIO.read(new File(inImagePath));
             if (image == null) {
-                System.out.println("Could not decode image");
+                System.err.println("无法读取图片，可能不是有效图片文件：" + inImagePath);
                 return;
             }
             int width = image.getWidth();
@@ -748,17 +866,27 @@ public class FFmpegUtil {
 
             Process process = processBuilder.start();
 
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println(line);  // 打印FFmpeg输出信息
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    System.out.println(line);  // 打印FFmpeg输出信息
+                }
             }
 
-            int exitCode = process.waitFor();
-            System.out.println("拆分图片 FFmpeg exited with code: " + exitCode);
+            boolean completed = process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
+            if (!completed) {
+                System.err.println("FFmpeg 拆分图片超时，强制终止");
+                process.destroyForcibly();
+            } else {
+                int exitCode = process.exitValue();
+                System.out.println("拆分图片 FFmpeg exited with code: " + exitCode);
+            }
 
-        } catch (IOException | InterruptedException e) {
-            e.printStackTrace();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("FFmpeg 拆分图片被中断");
+        } catch (IOException e) {
+            System.err.println("FFmpeg 拆分图片失败：" + e.getMessage());
         }
     }
 
@@ -849,7 +977,13 @@ public class FFmpegUtil {
                     System.out.println(line);
                 }
             }
-            int exitCode = process.waitFor();
+            boolean completed = process.waitFor(600, java.util.concurrent.TimeUnit.SECONDS);
+            if (!completed) {
+                System.err.println("FFmpeg 生成视频超时，强制终止");
+                process.destroyForcibly();
+                throw new IOException("FFmpeg 生成视频超时：" + videoPath);
+            }
+            int exitCode = process.exitValue();
             System.out.println("生成视频文件 FFmpeg exited with code: " + exitCode);
             if (exitCode != 0 || !new File(videoPath).isFile() || new File(videoPath).length() == 0) {
                 throw new IOException("FFmpeg 生成视频失败（退出码 " + exitCode + "）：" + videoPath);

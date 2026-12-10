@@ -20,6 +20,7 @@ import javax.swing.JTextField;
 import javax.swing.JSpinner;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.JScrollPane;
+import javax.swing.JScrollBar;
 import javax.swing.JTextArea;
 import javax.swing.JTextPane;
 import javax.swing.SwingUtilities;
@@ -27,6 +28,9 @@ import javax.swing.SwingWorker;
 import javax.swing.UIManager;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.Document;
+import javax.swing.text.Style;
+import javax.swing.text.StyleConstants;
+import javax.swing.text.StyledDocument;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
@@ -86,12 +90,12 @@ public class FileTransferApp extends JFrame {
 
         statusTextPane.setEditable(false);
         statusTextPane.setFont(new Font("Microsoft YaHei UI", Font.PLAIN, 13));
-        statusTextPane.setForeground(new Color(0x344054));
         statusTextPane.setBackground(new Color(0xFBFCFE));
         statusTextPane.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
         JScrollPane statusScroll = new JScrollPane(statusTextPane);
         statusScroll.setBorder(BorderFactory.createLineBorder(BORDER));
-        statusScroll.setPreferredSize(new Dimension(720, 76));
+        statusScroll.setPreferredSize(new Dimension(720, 180));
+        statusScroll.setVerticalScrollBar(new JScrollBar(JScrollBar.VERTICAL));
 
         progressBar.setStringPainted(true);
         progressBar.setString("就绪");
@@ -390,16 +394,22 @@ public class FileTransferApp extends JFrame {
 
         Path output = TransferOutputPaths.besideFile(file.toPath(),
                 new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date()));
+        appendStatus("【阶段1】开始生成四码图片：" + file.getName() + " (" + String.format("%.2f MB", file.length() / (1024.0 * 1024.0)) + ")");
         runTask("正在直接生成四码图片：" + file.getName(), () -> {
             FourQrFrameComposer.composeFile(file.toPath(), output, (done, total) -> {
                 int percent = total == 0 ? 100 : (int) (done * 100L / total);
                 updateProgress(percent, "正在生成四码图片帧 " + done + "/" + total);
+                // 里程碑日志：开始、25%、50%、75%、100%
+                if (done == 1 || done == total || percent == 25 || percent == 50 || percent == 75) {
+                    appendStatus("  ├─ 进度：" + percent + "% (" + done + "/" + total + " 张)");
+                }
             });
             return output.toString();
         }, result -> {
             updateProgress(100, "完成");
             setGeneratedResult(new File(result).toPath());
-            appendStatus("四码图片目录：" + result);
+            appendStatus("  └─ ✓ 四码图片生成完成：" + result);
+            appendStatus("【阶段1】完成");
             showArtifactDialog("四码图片生成完成", "已直接生成新协议四码图片（每帧最多 4 个二维码）。\n\n图片目录：" + result,
                     new ArtifactLocation("打开图片目录", new File(result).toPath()),
                     new ArtifactLocation("立即播放", () -> playFrames(new File(result).toPath())));
@@ -414,6 +424,7 @@ public class FileTransferApp extends JFrame {
             return;
         }
         File folder = fileChooser.getSelectedFile();
+        appendStatus("【阶段2】开始识别二维码图片文件夹：" + folder.getName());
         Path output = TransferOutputPaths.besideDirectory(folder.toPath(),
                 new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date()));
         runTask("正在识别二维码图片：" + folder.getName(),
@@ -438,12 +449,14 @@ public class FileTransferApp extends JFrame {
         }
         Path output = TransferOutputPaths.besideFile(video.toPath(),
                 new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date()));
+        appendStatus("【阶段3】开始识别二维码视频：" + video.getName() + " (" + String.format("%.2f MB", video.length() / (1024.0 * 1024.0)) + ")");
         runTask("正在识别二维码视频：" + video.getName(), () -> {
             return VideoQrDecoder.videoToFile(video.getAbsolutePath(), output.toString(),
                     VideoQrDecoder.DEFAULT_FPS, (message, percent) -> {
                         updateProgress(percent, message);
-                        if (percent % 10 == 0 || message.contains("缺页") || message.contains("补拍")) {
-                            appendStatus("[视频 " + percent + "%] " + message);
+                        // 里程碑日志：0%、20%、40%、60%、80%、100% 以及缺页/补拍/异常信息
+                        if (percent == 0 || percent == 100 || percent % 20 == 0 || message.contains("缺页") || message.contains("补拍") || message.contains("异常") || message.contains("警告") || message.contains("失败")) {
+                            appendStatus("  ├─ [视频 " + percent + "%] " + message);
                         }
                     });
         }, this::showRecoveredFile, output);
@@ -453,6 +466,8 @@ public class FileTransferApp extends JFrame {
         updateProgress(100, "完成");
         Path recovered = new File(result).toPath();
         setReceivedResult(recovered);
+        appendStatus("  └─ ✓ 文件恢复完成：" + result);
+        appendStatus("【阶段3】完成");
         showArtifactDialog("文件恢复完成", "文件已恢复：\n" + result, SUCCESS,
                 new ArtifactLocation("打开恢复文件目录", recovered));
     }
@@ -735,16 +750,45 @@ public class FileTransferApp extends JFrame {
 
     private void appendStatus(String message) {
         SwingUtilities.invokeLater(() -> {
-            String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss ").format(new Date()) + message;
+            String timestamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss ").format(new Date());
+            String line = timestamp + message;
             System.out.println(line);
-            Document document = statusTextPane.getDocument();
+            
+            // 判断消息类型并设置颜色
+            Color textColor = new Color(0x344054); // 默认灰色
+            boolean isError = message.contains("失败") || message.contains("错误") || message.contains("Error") || message.contains("异常");
+            boolean isSuccess = message.contains("完成") || message.contains("成功");
+            boolean isWarning = message.contains("警告") || message.contains("注意") || message.contains("缺页");
+            
+            if (isError) {
+                textColor = ERROR; // 红色 #B42318
+            } else if (isSuccess) {
+                textColor = SUCCESS; // 绿色 #18733D
+            } else if (isWarning) {
+                textColor = new Color(0xD69E2E); // 黄色警告
+            }
+            
             try {
-                document.insertString(document.getLength(), line + "\n", null);
-                int excess = document.getLength() - MAX_STATUS_CHARACTERS;
-                if (excess > 0) {
-                    document.remove(0, excess);
+                // 设置颜色并插入文本
+                statusTextPane.setForeground(textColor);
+                Document doc = statusTextPane.getDocument();
+                doc.insertString(doc.getLength(), line + "\n", null);
+                
+                // 限制日志长度，保留最近 500 行
+                int maxLines = 500;
+                String text = doc.getText(0, doc.getLength());
+                String[] lines = text.split("\n");
+                if (lines.length > maxLines) {
+                    int removeStart = 0;
+                    for (int i = 0; i < lines.length - maxLines; i++) {
+                        removeStart += lines[i].length() + 1; // +1 for newline
+                    }
+                    doc.remove(0, removeStart);
                 }
-                statusTextPane.setCaretPosition(document.getLength());
+                
+                // 自动滚动到最新
+                statusTextPane.setCaretPosition(doc.getLength());
+                
             } catch (BadLocationException ignored) {
                 // A log line should never stop the file operation.
             }

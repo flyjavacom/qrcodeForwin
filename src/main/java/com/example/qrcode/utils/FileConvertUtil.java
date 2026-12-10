@@ -53,8 +53,9 @@ public class FileConvertUtil {
 
 
     public static void main(String[] args) throws IOException {
-        // 将二维码图片识别成文本并转成文件
-        String qrcodeFilePath = "C:\\soft\\二维码文件传输工具\\20251117\\videoToPic";
+        // 使用相对路径或命令行参数，不要硬编码Windows路径
+        String defaultPath = System.getProperty("user.home") + "/test_qr_codes";
+        String qrcodeFilePath = args.length > 0 ? args[0] : defaultPath;
         qrCode4ToFile(qrcodeFilePath);
     }
 
